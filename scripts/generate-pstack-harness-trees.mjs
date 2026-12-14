@@ -21,6 +21,7 @@ const TARGETS = [
     adapter: "docs/harness/claude-code.md",
     manifests: ["plugin.json", ".claude-plugin/plugin.json"],
     extraCopies: [],
+    extraRepoFiles: [],
     skillRenames: new Map(),
     stripSkillKeys: new Set(),
     buildManifest: null,
@@ -32,6 +33,7 @@ const TARGETS = [
     adapter: "docs/harness/antigravity.md",
     manifests: [],
     extraCopies: ["assets/logo.png"],
+    extraRepoFiles: [[".github/workflows/sync-upstream.yml", "scripts/pstack-agy-sync-workflow.yml"]],
     skillRenames: new Map([["swarm", "pstack-swarm"]]),
     stripSkillKeys: new Set(["icon", "color", "paths"]),
     buildManifest(sourceManifest) {
@@ -284,6 +286,10 @@ function render(target) {
       bytes: Buffer.from(`${JSON.stringify(manifestObj, null, 2)}\n`),
       executable: false,
     });
+  }
+  for (const [destPath, repoRelPath] of target.extraRepoFiles) {
+    const absPath = join(ROOT, repoRelPath);
+    if (existsSync(absPath)) files.set(destPath, file(absPath));
   }
 
   for (const [path, entry] of files) {

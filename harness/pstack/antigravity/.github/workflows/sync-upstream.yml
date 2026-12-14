@@ -1,0 +1,142 @@
+name: Sync upstream pstack
+
+on:
+  schedule:
+    # Daily at 06:17 UTC (15:17 JST)
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream cursor/plugins branch or commit SHA to sync from"
+        required: false
+        default: "main"
+      fork_repo:
+        description: "Fork repo hosting pstack Antigravity adapter & generator"
+        required: false
+        default: "billzhuang/curosr-plugins"
+      fork_ref:
+        description: "Branch on fork repo with Antigravity adapter & generator"
+        required: false
+        default: "feat/antigravity-harness"
+
+concurrency:
+  group: sync-upstream-pstack
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    name: Build, validate, and publish pstack-agy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout pstack-agy distribution repo
+        uses: actions/checkout@v4
+        with:
+          path: dist
+          fetch-depth: 1
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Antigravity CLI (agy)
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/agy" --version
+
+      - name: Merge adapter onto latest cursor/plugins, build, and validate
+        id: build
+        env:
+          INPUT_UPSTREAM_REF: ${{ github.event.inputs.upstream_ref }}
+          INPUT_FORK_REPO: ${{ github.event.inputs.fork_repo }}
+          INPUT_FORK_REF: ${{ github.event.inputs.fork_ref }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_REF="${INPUT_UPSTREAM_REF:-main}"
+          FORK_REPO="${INPUT_FORK_REPO:-billzhuang/curosr-plugins}"
+          FORK_REF="${INPUT_FORK_REF:-feat/antigravity-harness}"
+
+          git clone --filter=blob:none --sparse https://github.com/cursor/plugins.git work
+          cd work
+          git sparse-checkout set pstack cursor-team-kit scripts harness/pstack
+          git checkout "${UPSTREAM_REF}"
+
+          UPSTREAM_SHA="$(git rev-parse --short HEAD)"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "${GITHUB_OUTPUT}"
+
+          git remote add fork "https://github.com/${FORK_REPO}.git"
+          git fetch --filter=blob:none fork "${FORK_REF}"
+          BASE_SHA="$(git merge-base HEAD FETCH_HEAD)"
+
+          # Overlay Antigravity-only files from fork
+          git checkout FETCH_HEAD -- pstack/docs/harness/antigravity.md
+          if git rev-parse --verify -q "FETCH_HEAD:scripts/pstack-agy-sync-workflow.yml" >/dev/null; then
+            git checkout FETCH_HEAD -- scripts/pstack-agy-sync-workflow.yml
+          fi
+
+          # 3-way merge scripts/generate-pstack-harness-trees.mjs against common ancestor
+          TMP_MERGE="$(mktemp -d)"
+          git show "${BASE_SHA}:scripts/generate-pstack-harness-trees.mjs" > "${TMP_MERGE}/base.mjs"
+          git show "FETCH_HEAD:scripts/generate-pstack-harness-trees.mjs" > "${TMP_MERGE}/fork.mjs"
+          git merge-file scripts/generate-pstack-harness-trees.mjs "${TMP_MERGE}/base.mjs" "${TMP_MERGE}/fork.mjs"
+          rm -rf "${TMP_MERGE}"
+
+          # Run deterministic compiler + upstream & strict Antigravity validation gates
+          node scripts/generate-pstack-harness-trees.mjs
+          node scripts/generate-pstack-harness-trees.mjs --check
+          node scripts/check-pstack-docs.mjs
+          agy plugin validate --strict ./harness/pstack/antigravity
+
+          PSTACK_VERSION="$(node -p 'JSON.parse(require("node:fs").readFileSync("./harness/pstack/antigravity/plugin.json", "utf8")).version')"
+          echo "pstack_version=${PSTACK_VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Sync generated tree and push to main if changed
+        env:
+          UPSTREAM_SHA: ${{ steps.build.outputs.upstream_sha }}
+          PSTACK_VERSION: ${{ steps.build.outputs.pstack_version }}
+        run: |
+          set -euo pipefail
+          # Preserve .git and .github (GITHUB_TOKEN cannot modify workflow files)
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='.github' \
+            work/harness/pstack/antigravity/ dist/
+
+          cd dist
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Already up to date with cursor/plugins@${UPSTREAM_SHA} (pstack v${PSTACK_VERSION})."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(pstack): sync v${PSTACK_VERSION} from cursor/plugins@${UPSTREAM_SHA}"
+          git push origin HEAD:main
+
+      - name: Open or update GitHub Issue if adapter update is required
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE="Upstream pstack sync failed — Antigravity adapter update needed"
+          EXISTING="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${TITLE}\" in:title" --json number --jq '.[0].number // empty')"
+          BODY="$(printf '%s\n' \
+            "Automated sync against \`cursor/plugins\` failed and halted safely without modifying \`main\`." \
+            "" \
+            "- **Workflow run**: ${RUN_URL}" \
+            "- **Common causes**: Upstream added a new Cursor primitive to \`TERMS\`, a new bundled agent/frontmatter field, or an overlapping edit in \`scripts/generate-pstack-harness-trees.mjs\`." \
+            "- **How to fix**: Update \`pstack/docs/harness/antigravity.md\` or \`scripts/generate-pstack-harness-trees.mjs\` on \`feat/antigravity-harness\`, push, and re-run this workflow.")"
+          if [ -n "${EXISTING}" ]; then
+            gh issue comment "${EXISTING}" --repo "${GITHUB_REPOSITORY}" --body "${BODY}"
+          else
+            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" --body "${BODY}"
+          fi
