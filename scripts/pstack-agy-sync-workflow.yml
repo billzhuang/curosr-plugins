@@ -17,7 +17,7 @@ on:
       fork_ref:
         description: "Branch on fork repo with Antigravity adapter & generator"
         required: false
-        default: "feat/antigravity-harness"
+        default: "main"
 
 concurrency:
   group: sync-upstream-pstack
@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           UPSTREAM_REF="${INPUT_UPSTREAM_REF:-main}"
           FORK_REPO="${INPUT_FORK_REPO:-billzhuang/curosr-plugins}"
-          FORK_REF="${INPUT_FORK_REF:-feat/antigravity-harness}"
+          FORK_REF="${INPUT_FORK_REF:-main}"
 
           git clone --filter=blob:none --sparse https://github.com/cursor/plugins.git work
           cd work
@@ -134,7 +134,7 @@ jobs:
             "" \
             "- **Workflow run**: ${RUN_URL}" \
             "- **Common causes**: Upstream added a new Cursor primitive to \`TERMS\`, a new bundled agent/frontmatter field, or an overlapping edit in \`scripts/generate-pstack-harness-trees.mjs\`." \
-            "- **How to fix**: Update \`pstack/docs/harness/antigravity.md\` or \`scripts/generate-pstack-harness-trees.mjs\` on \`feat/antigravity-harness\`, push, and re-run this workflow.")"
+            "- **How to fix**: Update \`pstack/docs/harness/antigravity.md\` or \`scripts/generate-pstack-harness-trees.mjs\` on \`main\` in \`billzhuang/curosr-plugins\`, push, and re-run this workflow.")"
           if [ -n "${EXISTING}" ]; then
             gh issue comment "${EXISTING}" --repo "${GITHUB_REPOSITORY}" --body "${BODY}"
           else
